@@ -1,0 +1,71 @@
+databases:
+  - name: n8n-invoice-db
+    databaseName: n8n_invoices
+    user: n8n_user
+    plan: free
+
+services:
+  - type: web
+    name: n8n-invoice-processor
+    runtime: docker
+    plan: free
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: N8N_PORT
+        value: "5678"
+      - key: N8N_PROTOCOL
+        value: https
+      - key: N8N_ENCRYPTION_KEY
+        generateValue: true
+      - key: N8N_BLOCK_ENV_ACCESS_IN_NODE
+        value: "false"
+      - key: TZ
+        value: Asia/Kolkata
+      - key: GENERIC_TIMEZONE
+        value: Asia/Kolkata
+      # n8n internal PostgreSQL persistence (survives Render free-tier restarts)
+      - key: DB_TYPE
+        value: postgresdb
+      - key: DB_POSTGRESDB_DATABASE
+        fromDatabase:
+          name: n8n-invoice-db
+          property: database
+      - key: DB_POSTGRESDB_HOST
+        fromDatabase:
+          name: n8n-invoice-db
+          property: host
+      - key: DB_POSTGRESDB_USER
+        fromDatabase:
+          name: n8n-invoice-db
+          property: user
+      - key: DB_POSTGRESDB_PASSWORD
+        fromDatabase:
+          name: n8n-invoice-db
+          property: password
+      - key: DB_POSTGRESDB_PORT
+        value: "5432"
+      # Invoice application PostgreSQL connection (same managed DB)
+      - key: INVOICE_DB_HOST
+        fromDatabase:
+          name: n8n-invoice-db
+          property: host
+      - key: INVOICE_DB_PORT
+        value: "5432"
+      - key: INVOICE_DB_NAME
+        fromDatabase:
+          name: n8n-invoice-db
+          property: database
+      - key: INVOICE_DB_USER
+        fromDatabase:
+          name: n8n-invoice-db
+          property: user
+      - key: INVOICE_DB_PASSWORD
+        fromDatabase:
+          name: n8n-invoice-db
+          property: password
+      # Prompted securely in Render Dashboard during Blueprint setup
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: WEBHOOK_URL
+        sync: false

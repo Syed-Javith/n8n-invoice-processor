@@ -1,0 +1,50 @@
+{
+  "name": "03 - Invoice Error Handler",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "c3000001-0000-4000-8000-000000000001",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [220, 260]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO invoice_processing_logs (source_filename, stage, status, message, error_details)\nVALUES ($1, 'SYSTEM_ERROR', 'ERROR', $2, $3::jsonb)\nRETURNING id;",
+        "options": {
+          "queryReplacement": "={{ [$json.workflow?.name || 'unknown_workflow', $json.execution?.error?.message || 'Unhandled workflow execution error', JSON.stringify({ execution_id: $json.execution?.id, last_node: $json.execution?.lastNodeExecuted, url: $json.execution?.url, stack: $json.execution?.error?.stack })] }}"
+        }
+      },
+      "id": "c3000001-0000-4000-8000-000000000002",
+      "name": "Log Unhandled Error",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [480, 260],
+      "credentials": {
+        "postgres": {
+          "id": "invoice-postgres-cred",
+          "name": "Invoice PostgreSQL"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Log Unhandled Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false
+}

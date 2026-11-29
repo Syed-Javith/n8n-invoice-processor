@@ -1,0 +1,694 @@
+{
+  "name": "01 - AI Invoice Processing",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "process-invoice",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "a1000001-0000-4000-8000-000000000001",
+      "name": "Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [200, 300],
+      "webhookId": "process-invoice-webhook"
+    },
+    {
+      "parameters": {
+        "jsCode": "const results = [];\nconst items = $input.all();\n\nfor (let i = 0; i < items.length; i++) {\n  const item = items[i];\n  const binaries = item.binary || {};\n  const keys = Object.keys(binaries);\n\n  if (keys.length === 0) {\n    results.push({\n      json: {\n        source_filename: 'unknown',\n        is_valid_pdf: false,\n        validation_error: 'No binary file attached to webhook request.'\n      }\n    });\n    continue;\n  }\n\n  for (const key of keys) {\n    const bin = binaries[key];\n    const fileName = bin.fileName || `${key}.pdf`;\n    let buffer;\n    try {\n      buffer = await this.helpers.getBinaryDataBuffer(i, key);\n    } catch (err) {\n      results.push({\n        json: {\n          source_filename: fileName,\n          is_valid_pdf: false,\n          validation_error: `Failed to read binary data: ${err.message}`\n        }\n      });\n      continue;\n    }\n\n    const isPdfHeader = buffer.length >= 5 && buffer.subarray(0, 5).toString('ascii') === '%PDF-';\n    if (!isPdfHeader || buffer.length < 100) {\n      results.push({\n        json: {\n          source_filename: fileName,\n          file_size_bytes: buffer.length,\n          is_valid_pdf: false,\n          validation_error: 'Invalid or corrupted PDF file (missing %PDF- signature or file too small).'\n        }\n      });\n      continue;\n    }\n\n    const preparedBinary = await this.helpers.prepareBinaryData(buffer, fileName, 'application/pdf');\n    results.push({\n      json: {\n        source_filename: fileName,\n        file_size_bytes: buffer.length,\n        is_valid_pdf: true,\n        pdf_base64: buffer.toString('base64')\n      },\n      binary: {\n        data: preparedBinary\n      }\n    });\n  }\n}\n\nreturn results;"
+      },
+      "id": "a1000001-0000-4000-8000-000000000002",
+      "name": "Split & Validate PDF Binaries",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [440, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "cond-valid-pdf",
+              "leftValue": "={{ $json.is_valid_pdf }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "a1000001-0000-4000-8000-000000000003",
+      "name": "IF Valid PDF",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [680, 300]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO invoice_processing_logs (source_filename, stage, status, message, error_details)\nVALUES ($1, 'UPLOAD', 'ERROR', $2, $3::jsonb)\nRETURNING id, source_filename, message;",
+        "options": {
+          "queryReplacement": "={{ [$json.source_filename, $json.validation_error, JSON.stringify({ file_size_bytes: $json.file_size_bytes || 0 })] }}"
+        }
+      },
+      "id": "a1000001-0000-4000-8000-000000000004",
+      "name": "Log Invalid PDF",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [920, 520],
+      "credentials": {
+        "postgres": {
+          "id": "invoice-postgres-cred",
+          "name": "Invoice PostgreSQL"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\nreturn items.map(item => ({\n  json: {\n    source_filename: item.json.source_filename || 'unknown',\n    status: 'FAILED',\n    error: item.json.message || 'Invalid PDF file',\n    validation_warnings: [item.json.message || 'Invalid PDF file']\n  }\n}));"
+      },
+      "id": "a1000001-0000-4000-8000-000000000005",
+      "name": "Format Invalid File Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1160, 520]
+    },
+    {
+      "parameters": {
+        "operation": "pdf",
+        "binaryPropertyName": "data",
+        "options": {}
+      },
+      "id": "a1000001-0000-4000-8000-000000000006",
+      "name": "Extract from File",
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1,
+      "position": [920, 220],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "cond-text-len",
+              "leftValue": "={{ ($json.text || '').trim().length }}",
+              "rightValue": 50,
+              "operator": {
+                "type": "number",
+                "operation": "gte"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "a1000001-0000-4000-8000-000000000007",
+      "name": "IF Digital Text Present",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1160, 140]
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\nconst splitItems = $('Split & Validate PDF Binaries').all();\n\nconst schema = {\n  type: 'OBJECT',\n  properties: {\n    invoice_number: { type: 'STRING', nullable: true },\n    vendor: {\n      type: 'OBJECT',\n      properties: {\n        name: { type: 'STRING', nullable: true },\n        address: { type: 'STRING', nullable: true }\n      }\n    },\n    customer: {\n      type: 'OBJECT',\n      properties: {\n        name: { type: 'STRING', nullable: true },\n        address: { type: 'STRING', nullable: true }\n      }\n    },\n    invoice_date: { type: 'STRING', nullable: true },\n    due_date: { type: 'STRING', nullable: true },\n    currency: { type: 'STRING', nullable: true },\n    subtotal: { type: 'NUMBER', nullable: true },\n    tax_amount: { type: 'NUMBER', nullable: true },\n    tax_percentage: { type: 'NUMBER', nullable: true },\n    discount: { type: 'NUMBER', nullable: true },\n    total_amount: { type: 'NUMBER', nullable: true },\n    payment_terms: { type: 'STRING', nullable: true },\n    line_items: {\n      type: 'ARRAY',\n      items: {\n        type: 'OBJECT',\n        properties: {\n          description: { type: 'STRING', nullable: true },\n          quantity: { type: 'NUMBER', nullable: true },\n          unit_price: { type: 'NUMBER', nullable: true },\n          tax: { type: 'NUMBER', nullable: true },\n          total: { type: 'NUMBER', nullable: true }\n        }\n      }\n    },\n    extraction_confidence: { type: 'NUMBER' },\n    warnings: { type: 'ARRAY', items: { type: 'STRING' } }\n  },\n  required: ['invoice_number', 'vendor', 'customer', 'invoice_date', 'due_date', 'currency', 'subtotal', 'tax_amount', 'tax_percentage', 'discount', 'total_amount', 'payment_terms', 'line_items', 'extraction_confidence', 'warnings']\n};\n\nconst prompt = `You are a strict financial document extraction engine. Extract structured invoice data from the provided invoice.\nRules:\n1. Return ONLY valid JSON matching the schema.\n2. NEVER invent, guess, or fabricate missing information. Return null for any unavailable field.\n3. Dates must be formatted as YYYY-MM-DD when present.\n4. Currency should be a 3-letter ISO 4217 code (e.g., USD, EUR, INR, GBP) if identifiable.\n5. Preserve all line items accurately with numeric quantity, unit_price, tax, and total.\n6. Set extraction_confidence between 0.0 and 1.0 based on clarity and completeness.\n7. Add any ambiguities, unreadable fields, or missing critical data to the warnings array.`;\n\nreturn items.map((item, idx) => {\n  const matchedMeta = splitItems[idx]?.json || {};\n  const text = (item.json.text || '').trim();\n  const useOcr = text.length < 50;\n\n  const parts = [{ text: prompt }];\n  if (useOcr) {\n    parts.push({\n      inlineData: {\n        mimeType: 'application/pdf',\n        data: item.json.pdf_base64 || matchedMeta.pdf_base64\n      }\n    });\n  } else {\n    parts.push({ text: `INVOICE TEXT:\\n${text}` });\n  }\n\n  return {\n    json: {\n      source_filename: item.json.source_filename || matchedMeta.source_filename || 'unknown.pdf',\n      extraction_mode: useOcr ? 'GEMINI_PDF_OCR' : 'DIGITAL_TEXT',\n      gemini_payload: {\n        contents: [{ role: 'user', parts }],\n        generationConfig: {\n          temperature: 0,\n          responseMimeType: 'application/json',\n          responseSchema: schema\n        }\n      }\n    }\n  };\n});"
+      },
+      "id": "a1000001-0000-4000-8000-000000000008",
+      "name": "Build Gemini Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1400, 220]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-goog-api-key",
+              "value": "={{ $env.GEMINI_API_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.gemini_payload) }}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "a1000001-0000-4000-8000-000000000009",
+      "name": "Gemini AI Extraction",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1640, 220],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO invoice_processing_logs (source_filename, stage, status, message, error_details)\nVALUES ($1, 'AI_EXTRACT', 'ERROR', $2, $3::jsonb)\nRETURNING id;",
+        "options": {
+          "queryReplacement": "={{ [$('Build Gemini Request').all()[$itemIndex]?.json?.source_filename || 'unknown', $json.error?.message || 'Gemini API request failed after retries', JSON.stringify($json.error || $json)] }}"
+        }
+      },
+      "id": "a1000001-0000-4000-8000-000000000010",
+      "name": "Log AI Failure",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [1880, 420],
+      "credentials": {
+        "postgres": {
+          "id": "invoice-postgres-cred",
+          "name": "Invoice PostgreSQL"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\nconst reqItems = $('Build Gemini Request').all();\n\nfunction parseNum(v) {\n  if (v === null || v === undefined || v === '') return null;\n  const n = Number(v);\n  return Number.isFinite(n) ? n : null;\n}\n\nfunction isValidDateStr(s) {\n  if (!s || typeof s !== 'string') return false;\n  if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(s)) return false;\n  const d = new Date(`${s}T00:00:00Z`);\n  return !Number.isNaN(d.getTime()) && d.toISOString().startsWith(s);\n}\n\nreturn items.map((item, idx) => {\n  const source_filename = reqItems[idx]?.json?.source_filename || 'unknown.pdf';\n  const extraction_mode = reqItems[idx]?.json?.extraction_mode || 'UNKNOWN';\n  const warnings = [];\n\n  let rawText = item.json?.candidates?.[0]?.content?.parts?.[0]?.text || '';\n  rawText = rawText.replace(/^```json\\s*/i, '').replace(/```$/i, '').trim();\n\n  let data;\n  try {\n    data = JSON.parse(rawText);\n  } catch (err) {\n    return {\n      json: {\n        source_filename,\n        extraction_mode,\n        json_parse_failed: true,\n        validation_status: 'FAILED',\n        validation_warnings: [`Malformed JSON returned by AI: ${err.message}`],\n        raw_extracted_json: { rawText }\n      }\n    };\n  }\n\n  if (Array.isArray(data.warnings)) {\n    for (const w of data.warnings) {\n      if (w) warnings.push(String(w));\n    }\n  }\n\n  const invoice_number = data.invoice_number ? String(data.invoice_number).trim() : null;\n  const vendor_name = data.vendor?.name ? String(data.vendor.name).trim() : null;\n  const vendor_address = data.vendor?.address ? String(data.vendor.address).trim() : null;\n  const customer_name = data.customer?.name ? String(data.customer.name).trim() : null;\n  const customer_address = data.customer?.address ? String(data.customer.address).trim() : null;\n  const invoice_date = data.invoice_date || null;\n  const due_date = data.due_date || null;\n  const currency = data.currency ? String(data.currency).trim().toUpperCase() : null;\n\n  const subtotal = parseNum(data.subtotal);\n  const tax_amount = parseNum(data.tax_amount) ?? 0;\n  const tax_percentage = parseNum(data.tax_percentage);\n  const discount = parseNum(data.discount) ?? 0;\n  const total_amount = parseNum(data.total_amount);\n  const payment_terms = data.payment_terms ? String(data.payment_terms).trim() : null;\n  const confidence = parseNum(data.extraction_confidence) ?? 0;\n  const line_items = Array.isArray(data.line_items) ? data.line_items : [];\n\n  // 1. Mandatory fields\n  if (!invoice_number) warnings.push('Missing mandatory field: invoice_number');\n  if (!vendor_name) warnings.push('Missing mandatory field: vendor.name');\n  if (!invoice_date) warnings.push('Missing mandatory field: invoice_date');\n  if (total_amount === null) warnings.push('Missing mandatory field: total_amount');\n  if (!currency) warnings.push('Missing mandatory field: currency');\n  else if (!/^[A-Z]{3}$/.test(currency)) warnings.push(`Invalid currency format: ${currency}`);\n\n  // 2. Date validation\n  if (invoice_date && !isValidDateStr(invoice_date)) {\n    warnings.push(`Invalid invoice_date format: ${invoice_date}`);\n  }\n  if (due_date) {\n    if (!isValidDateStr(due_date)) {\n      warnings.push(`Invalid due_date format: ${due_date}`);\n    } else if (invoice_date && isValidDateStr(invoice_date) && due_date < invoice_date) {\n      warnings.push(`due_date (${due_date}) is earlier than invoice_date (${invoice_date})`);\n    }\n  }\n\n  // 3. Monetary math validation: subtotal + tax - discount = total\n  if (subtotal !== null && total_amount !== null) {\n    const expectedTotal = Number((subtotal + tax_amount - discount).toFixed(2));\n    if (Math.abs(expectedTotal - total_amount) > 0.02) {\n      warnings.push(`Total mismatch: subtotal(${subtotal}) + tax(${tax_amount}) - discount(${discount}) = ${expectedTotal}, but total_amount is ${total_amount}`);\n    }\n  }\n\n  // 4. Line item calculations\n  let lineSum = 0;\n  let hasLineTotals = false;\n  line_items.forEach((li, index) => {\n    const qty = parseNum(li.quantity);\n    const price = parseNum(li.unit_price);\n    const liTax = parseNum(li.tax) ?? 0;\n    const liTotal = parseNum(li.total);\n    if (liTotal !== null) {\n      lineSum += liTotal;\n      hasLineTotals = true;\n    }\n    if (qty !== null && price !== null && liTotal !== null) {\n      const calcNoTax = Number((qty * price).toFixed(2));\n      const calcWithTax = Number((qty * price + liTax).toFixed(2));\n      if (Math.abs(calcNoTax - liTotal) > 0.02 && Math.abs(calcWithTax - liTotal) > 0.02) {\n        warnings.push(`Line item #${index + 1} calculation mismatch: ${qty} * ${price} (+ tax ${liTax}) != ${liTotal}`);\n      }\n    }\n  });\n\n  if (hasLineTotals && subtotal !== null && Math.abs(Number(lineSum.toFixed(2)) - subtotal) > 0.05) {\n    warnings.push(`Line items sum (${lineSum.toFixed(2)}) does not match subtotal (${subtotal})`);\n  }\n\n  // 5. Confidence threshold\n  if (confidence < 0.75) {\n    warnings.push(`Low extraction confidence: ${confidence}`);\n  }\n\n  const validation_status = warnings.length === 0 ? 'APPROVED' : 'NEEDS_REVIEW';\n\n  return {\n    json: {\n      source_filename,\n      extraction_mode,\n      json_parse_failed: false,\n      invoice_number: invoice_number || `MISSING-${Date.now()}`,\n      vendor_name: vendor_name || 'UNKNOWN_VENDOR',\n      vendor_address,\n      customer_name,\n      customer_address,\n      invoice_date: isValidDateStr(invoice_date) ? invoice_date : null,\n      due_date: isValidDateStr(due_date) ? due_date : null,\n      currency: currency || 'UNK',\n      subtotal,\n      tax_amount,\n      tax_percentage,\n      discount,\n      total_amount: total_amount ?? 0,\n      payment_terms,\n      extraction_confidence: confidence,\n      validation_status,\n      validation_warnings: warnings,\n      line_items,\n      raw_extracted_json: data\n    }\n  };\n});"
+      },
+      "id": "a1000001-0000-4000-8000-000000000011",
+      "name": "Validate Invoice & Math",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1880, 140]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "cond-parse-ok",
+              "leftValue": "={{ $json.json_parse_failed }}",
+              "rightValue": false,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "a1000001-0000-4000-8000-000000000012",
+      "name": "IF JSON Valid",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [2120, 140]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO invoice_processing_logs (source_filename, stage, status, message, error_details)\nVALUES ($1, 'VALIDATION', 'ERROR', $2, $3::jsonb)\nRETURNING id;",
+        "options": {
+          "queryReplacement": "={{ [$json.source_filename, 'Malformed JSON from AI extraction', JSON.stringify($json.raw_extracted_json)] }}"
+        }
+      },
+      "id": "a1000001-0000-4000-8000-000000000013",
+      "name": "Log Malformed JSON",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [2360, 340],
+      "credentials": {
+        "postgres": {
+          "id": "invoice-postgres-cred",
+          "name": "Invoice PostgreSQL"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT\n  $1::text AS req_vendor_name,\n  $2::text AS req_invoice_number,\n  $3::text AS req_source_filename,\n  i.id,\n  i.validation_status\nFROM (SELECT 1) AS dummy\nLEFT JOIN invoices i\n  ON i.vendor_name_normalized = LOWER(TRIM($1))\n  AND i.invoice_number = $2\n  AND i.validation_status <> 'REJECTED'\nLIMIT 1;",
+        "options": {
+          "queryReplacement": "={{ [$json.vendor_name, $json.invoice_number, $json.source_filename] }}"
+        }
+      },
+      "id": "a1000001-0000-4000-8000-000000000014",
+      "name": "Check Duplicate Invoice",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [2360, 80],
+      "alwaysOutputData": true,
+      "credentials": {
+        "postgres": {
+          "id": "invoice-postgres-cred",
+          "name": "Invoice PostgreSQL"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "cond-dup-exists",
+              "leftValue": "={{ Boolean($json.id) }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "a1000001-0000-4000-8000-000000000015",
+      "name": "IF Duplicate Found",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [2600, 80]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO invoice_processing_logs (invoice_id, source_filename, stage, status, message, error_details)\nVALUES ($1::uuid, $2, 'DUPLICATE_CHECK', 'DUPLICATE', $3, $4::jsonb)\nRETURNING id;",
+        "options": {
+          "queryReplacement": "={{ [$json.id, $json.req_source_filename, `Duplicate invoice detected: ${$json.req_invoice_number} for vendor ${$json.req_vendor_name}`, JSON.stringify({ existing_invoice_id: $json.id, existing_status: $json.validation_status })] }}"
+        }
+      },
+      "id": "a1000001-0000-4000-8000-000000000016",
+      "name": "Log Duplicate",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [2840, -60],
+      "credentials": {
+        "postgres": {
+          "id": "invoice-postgres-cred",
+          "name": "Invoice PostgreSQL"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const validated = $('Validate Invoice & Math').all().map(i => i.json);\nconst dups = $('Check Duplicate Invoice').all().map(i => i.json).filter(d => Boolean(d.id));\n\nreturn dups.map(dup => {\n  const v = validated.find(x => x.source_filename === dup.req_source_filename && x.invoice_number === dup.req_invoice_number) || {};\n  return {\n    json: {\n      source_filename: v.source_filename || dup.req_source_filename,\n      vendor_name: v.vendor_name || dup.req_vendor_name,\n      invoice_number: v.invoice_number || dup.req_invoice_number,\n      total_amount: v.total_amount,\n      currency: v.currency,\n      status: 'DUPLICATE_DETECTED',\n      existing_invoice_id: dup.id,\n      validation_warnings: [`Duplicate of existing invoice ${dup.id} (${dup.validation_status})`, ...(v.validation_warnings || [])]\n    }\n  };\n});"
+      },
+      "id": "a1000001-0000-4000-8000-000000000017",
+      "name": "Format Duplicate Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [3080, -60]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO invoices (\n  invoice_number, vendor_name, vendor_address, customer_name, customer_address,\n  invoice_date, due_date, currency, subtotal, tax_amount, tax_percentage, discount,\n  total_amount, payment_terms, extraction_confidence, validation_status,\n  validation_warnings, source_filename, raw_extracted_json\n) VALUES (\n  $1, $2, $3, $4, $5,\n  NULLIF($6, '')::date, NULLIF($7, '')::date, $8, $9, $10, $11, $12,\n  $13, $14, $15, $16,\n  $17::jsonb, $18, $19::jsonb\n)\nON CONFLICT (vendor_name_normalized, invoice_number) WHERE validation_status <> 'REJECTED'\nDO NOTHING\nRETURNING id, invoice_number, vendor_name, total_amount, currency, extraction_confidence, validation_status, validation_warnings, source_filename;",
+        "options": {
+          "queryReplacement": "={{ [($('Validate Invoice & Math').all().find(x => x.json.source_filename === $json.req_source_filename && x.json.invoice_number === $json.req_invoice_number) || $('Validate Invoice & Math').all()[$itemIndex]).json.invoice_number, ($('Validate Invoice & Math').all().find(x => x.json.source_filename === $json.req_source_filename && x.json.invoice_number === $json.req_invoice_number) || $('Validate Invoice & Math').all()[$itemIndex]).json.vendor_name, ($('Validate Invoice & Math').all().find(x => x.json.source_filename === $json.req_source_filename && x.json.invoice_number === $json.req_invoice_number) || $('Validate Invoice & Math').all()[$itemIndex]).json.vendor_address, ($('Validate Invoice & Math').all().find(x => x.json.source_filename === $json.req_source_filename && x.json.invoice_number === $json.req_invoice_number) || $('Validate Invoice & Math').all()[$itemIndex]).json.customer_name, ($('Validate Invoice & Math').all().find(x => x.json.source_filename === $json.req_source_filename && x.json.invoice_number === $json.req_invoice_number) || $('Validate Invoice & Math').all()[$itemIndex]).json.customer_address, ($('Validate Invoice & Math').all().find(x => x.json.source_filename === $json.req_source_filename && x.json.invoice_number === $json.req_invoice_number) || $('Validate Invoice & Math').all()[$itemIndex]).json.invoice_date || '', ($('Validate Invoice & Math').all().find(x => x.json.source_filename === $json.req_source_filename && x.json.invoice_number === $json.req_invoice_number) || $('Validate Invoice & Math').all()[$itemIndex]).json.due_date || '', ($('Validate Invoice & Math').all().find(x => x.json.source_filename === $json.req_source_filename && x.json.invoice_number === $json.req_invoice_number) || $('Validate Invoice & Math').all()[$itemIndex]).json.currency, ($('Validate Invoice & Math').all().find(x => x.json.source_filename === $json.req_source_filename && x.json.invoice_number === $json.req_invoice_number) || $('Validate Invoice & Math').all()[$itemIndex]).json.subtotal, ($('Validate Invoice & Math').all().find(x => x.json.source_filename === $json.req_source_filename && x.json.invoice_number === $json.req_invoice_number) || $('Validate Invoice & Math').all()[$itemIndex]).json.tax_amount, ($('Validate Invoice & Math').all().find(x => x.json.source_filename === $json.req_source_filename && x.json.invoice_number === $json.req_invoice_number) || $('Validate Invoice & Math').all()[$itemIndex]).json.tax_percentage, ($('Validate Invoice & Math').all().find(x => x.json.source_filename === $json.req_source_filename && x.json.invoice_number === $json.req_invoice_number) || $('Validate Invoice & Math').all()[$itemIndex]).json.discount, ($('Validate Invoice & Math').all().find(x => x.json.source_filename === $json.req_source_filename && x.json.invoice_number === $json.req_invoice_number) || $('Validate Invoice & Math').all()[$itemIndex]).json.total_amount, ($('Validate Invoice & Math').all().find(x => x.json.source_filename === $json.req_source_filename && x.json.invoice_number === $json.req_invoice_number) || $('Validate Invoice & Math').all()[$itemIndex]).json.payment_terms, ($('Validate Invoice & Math').all().find(x => x.json.source_filename === $json.req_source_filename && x.json.invoice_number === $json.req_invoice_number) || $('Validate Invoice & Math').all()[$itemIndex]).json.extraction_confidence, ($('Validate Invoice & Math').all().find(x => x.json.source_filename === $json.req_source_filename && x.json.invoice_number === $json.req_invoice_number) || $('Validate Invoice & Math').all()[$itemIndex]).json.validation_status, JSON.stringify(($('Validate Invoice & Math').all().find(x => x.json.source_filename === $json.req_source_filename && x.json.invoice_number === $json.req_invoice_number) || $('Validate Invoice & Math').all()[$itemIndex]).json.validation_warnings), ($('Validate Invoice & Math').all().find(x => x.json.source_filename === $json.req_source_filename && x.json.invoice_number === $json.req_invoice_number) || $('Validate Invoice & Math').all()[$itemIndex]).json.source_filename, JSON.stringify(($('Validate Invoice & Math').all().find(x => x.json.source_filename === $json.req_source_filename && x.json.invoice_number === $json.req_invoice_number) || $('Validate Invoice & Math').all()[$itemIndex]).json.raw_extracted_json)] }}"
+        }
+      },
+      "id": "a1000001-0000-4000-8000-000000000018",
+      "name": "Insert Invoice",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [2840, 180],
+      "onError": "continueErrorOutput",
+      "credentials": {
+        "postgres": {
+          "id": "invoice-postgres-cred",
+          "name": "Invoice PostgreSQL"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH items AS (\n  SELECT\n    description,\n    quantity,\n    unit_price,\n    tax,\n    total,\n    ROW_NUMBER() OVER () AS ord\n  FROM jsonb_to_recordset($2::jsonb) AS x(\n    description text,\n    quantity numeric,\n    unit_price numeric,\n    tax numeric,\n    total numeric\n  )\n),\nins_items AS (\n  INSERT INTO invoice_line_items (invoice_id, line_index, description, quantity, unit_price, tax, line_total)\n  SELECT $1::uuid, ord::int, description, quantity, unit_price, tax, total\n  FROM items\n)\nINSERT INTO invoice_processing_logs (invoice_id, source_filename, stage, status, message, error_details)\nVALUES (\n  $1::uuid,\n  $3,\n  'DB_INSERT',\n  CASE WHEN $4 = 'APPROVED' THEN 'SUCCESS' ELSE 'WARNING' END,\n  $5,\n  $6::jsonb\n)\nRETURNING id;",
+        "options": {
+          "queryReplacement": "={{ [$json.id, JSON.stringify(($('Validate Invoice & Math').all().find(x => x.json.source_filename === $json.source_filename && x.json.invoice_number === $json.invoice_number) || {}).json?.line_items || []), $json.source_filename, $json.validation_status, `Stored invoice ${$json.invoice_number} with status ${$json.validation_status}`, JSON.stringify({ warnings: $json.validation_warnings || [] })] }}"
+        }
+      },
+      "id": "a1000001-0000-4000-8000-000000000019",
+      "name": "Insert Line Items & Audit Log",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [3080, 180],
+      "credentials": {
+        "postgres": {
+          "id": "invoice-postgres-cred",
+          "name": "Invoice PostgreSQL"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const insertedRows = $('Insert Invoice').all().map(i => i.json);\nconst validated = $('Validate Invoice & Math').all().map(i => i.json);\n\nreturn insertedRows.map(ins => {\n  const v = validated.find(x => x.source_filename === ins.source_filename && x.invoice_number === ins.invoice_number) || {};\n  return {\n    json: {\n      invoice_id: ins.id,\n      source_filename: ins.source_filename,\n      extraction_mode: v.extraction_mode || 'UNKNOWN',\n      vendor_name: ins.vendor_name,\n      invoice_number: ins.invoice_number,\n      total_amount: ins.total_amount,\n      currency: ins.currency,\n      status: ins.validation_status,\n      extraction_confidence: ins.extraction_confidence,\n      validation_warnings: ins.validation_warnings || [],\n      review_endpoint: ins.validation_status === 'NEEDS_REVIEW' ? 'POST /webhook/invoices/review' : null\n    }\n  };\n});"
+      },
+      "id": "a1000001-0000-4000-8000-000000000020",
+      "name": "Format Success Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [3320, 180]
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all().map(i => i.json);\nreturn [{\n  json: {\n    processed_count: items.length,\n    timestamp: new Date().toISOString(),\n    results: items\n  }\n}];"
+      },
+      "id": "a1000001-0000-4000-8000-000000000021",
+      "name": "Aggregate Batch Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [3580, 260]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "a1000001-0000-4000-8000-000000000022",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [3820, 260]
+    }
+  ],
+  "connections": {
+    "Webhook Trigger": {
+      "main": [
+        [
+          {
+            "node": "Split & Validate PDF Binaries",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split & Validate PDF Binaries": {
+      "main": [
+        [
+          {
+            "node": "IF Valid PDF",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Valid PDF": {
+      "main": [
+        [
+          {
+            "node": "Extract from File",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log Invalid PDF",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Invalid PDF": {
+      "main": [
+        [
+          {
+            "node": "Format Invalid File Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Invalid File Result": {
+      "main": [
+        [
+          {
+            "node": "Aggregate Batch Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract from File": {
+      "main": [
+        [
+          {
+            "node": "IF Digital Text Present",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Gemini Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Digital Text Present": {
+      "main": [
+        [
+          {
+            "node": "Build Gemini Request",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Gemini Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Gemini Request": {
+      "main": [
+        [
+          {
+            "node": "Gemini AI Extraction",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gemini AI Extraction": {
+      "main": [
+        [
+          {
+            "node": "Validate Invoice & Math",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log AI Failure",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log AI Failure": {
+      "main": [
+        [
+          {
+            "node": "Aggregate Batch Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Invoice & Math": {
+      "main": [
+        [
+          {
+            "node": "IF JSON Valid",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF JSON Valid": {
+      "main": [
+        [
+          {
+            "node": "Check Duplicate Invoice",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log Malformed JSON",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Malformed JSON": {
+      "main": [
+        [
+          {
+            "node": "Aggregate Batch Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Duplicate Invoice": {
+      "main": [
+        [
+          {
+            "node": "IF Duplicate Found",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Duplicate Found": {
+      "main": [
+        [
+          {
+            "node": "Log Duplicate",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Insert Invoice",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Duplicate": {
+      "main": [
+        [
+          {
+            "node": "Format Duplicate Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Duplicate Result": {
+      "main": [
+        [
+          {
+            "node": "Aggregate Batch Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Insert Invoice": {
+      "main": [
+        [
+          {
+            "node": "Insert Line Items & Audit Log",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Aggregate Batch Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Insert Line Items & Audit Log": {
+      "main": [
+        [
+          {
+            "node": "Format Success Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Success Result": {
+      "main": [
+        [
+          {
+            "node": "Aggregate Batch Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Aggregate Batch Response": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false
+}
