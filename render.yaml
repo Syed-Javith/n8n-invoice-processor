@@ -20,6 +20,10 @@ services:
         generateValue: true
       - key: N8N_BLOCK_ENV_ACCESS_IN_NODE
         value: "false"
+      - key: NODE_OPTIONS
+        value: "--max-old-space-size=384"
+      - key: N8N_RUNNERS_ENABLED
+        value: "false"
       - key: TZ
         value: Asia/Kolkata
       - key: GENERIC_TIMEZONE
