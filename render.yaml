@@ -21,7 +21,7 @@ services:
       - key: N8N_BLOCK_ENV_ACCESS_IN_NODE
         value: "false"
       - key: NODE_OPTIONS
-        value: "--max-old-space-size=200"
+        value: "--max-old-space-size=320"
       - key: N8N_DIAGNOSTICS_ENABLED
         value: "false"
       - key: N8N_VERSION_NOTIFICATIONS_ENABLED
