@@ -21,9 +21,21 @@ services:
       - key: N8N_BLOCK_ENV_ACCESS_IN_NODE
         value: "false"
       - key: NODE_OPTIONS
-        value: "--max-old-space-size=384"
-      - key: N8N_RUNNERS_ENABLED
+        value: "--max-old-space-size=200"
+      - key: N8N_DIAGNOSTICS_ENABLED
         value: "false"
+      - key: N8N_VERSION_NOTIFICATIONS_ENABLED
+        value: "false"
+      - key: N8N_TEMPLATES_ENABLED
+        value: "false"
+      - key: N8N_PERSONALIZATION_ENABLED
+        value: "false"
+      - key: EXECUTIONS_DATA_PRUNE
+        value: "true"
+      - key: EXECUTIONS_DATA_MAX_AGE
+        value: "24"
+      - key: DB_POSTGRESDB_POOL_SIZE
+        value: "2"
       - key: TZ
         value: Asia/Kolkata
       - key: GENERIC_TIMEZONE
